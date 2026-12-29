@@ -1,0 +1,12 @@
+# Rust 构建产物
+/target/
+
+# 打包产物与预览图
+/dist/
+
+# 本机实际配置（仅提交 diary-config.example.json）
+diary-config.json
+
+# 系统文件
+.DS_Store
+Thumbs.db

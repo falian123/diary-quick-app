@@ -1,0 +1,14 @@
+{
+  "diary_dir": "",
+  "global_hotkey": "DoubleCtrl",
+  "settings_hotkey": "Ctrl+Alt+S",
+  "topmost_hotkey": "Ctrl+Alt+T",
+  "submit_key": "Enter",
+  "submit_keep_open_key": "Ctrl+Enter",
+  "newline_key": "Shift+Enter",
+  "clear_draft_key": "Ctrl+Shift+Backspace",
+  "hide_key": "Esc",
+  "always_on_top": false,
+  "hide_on_submit": true,
+  "tray_icon": true
+}

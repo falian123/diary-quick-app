@@ -1,0 +1,36 @@
+[package]
+name = "diary-quick"
+version = "0.1.0"
+edition = "2021"
+description = "A tiny always-ready Rust quick diary entry box for Obsidian Daily"
+
+[dependencies]
+global-hotkey = "0.9"
+egui = "0.32"
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tray-icon = "0.20"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+eframe = { version = "0.32", default-features = false, features = ["glow", "default_fonts"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+eframe = { version = "0.32", default-features = false, features = ["wgpu", "default_fonts"] }
+# macOS 修复：eframe 关了 default-features，连带关掉了 egui-wgpu/default，
+# 导致 wgpu 没有任何图形后端（启动即 panic: No wgpu backend）。显式启用 Metal。
+wgpu = { version = "25", default-features = false, features = ["metal"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading", "Win32_Security"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
