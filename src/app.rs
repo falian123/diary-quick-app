@@ -236,6 +236,51 @@ fn wake_thread(ctx: &egui::Context, hwnd: &Arc<Mutex<isize>>) {
     post_wake(hwnd);
 }
 
+/// 热键切换的判据：只有窗口已经显示且当前确实拥有焦点时才隐藏；
+/// 窗口被其他程序盖住/切走时，再按热键应当重新拉到前台。
+fn should_hide_on_toggle(gui_visible: bool, focused: bool) -> bool {
+    gui_visible && focused
+}
+
+/// Windows 的前台锁会拒绝普通 SetForegroundWindow 请求：热键刚把窗口拉回来时，
+/// `ViewportCommand::Focus` 可能被系统忽略，表现为「按了热键窗口却不出来」。
+/// 这里在窗口已移到屏幕内之后，借前台线程输入队列把焦点强制抢回来。
+#[cfg(windows)]
+fn force_foreground(hwnd: isize) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let h = hwnd as HWND;
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        if IsIconic(h) != 0 {
+            ShowWindow(h, SW_RESTORE);
+        }
+        if GetForegroundWindow() == h {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        let fg_tid = if fg.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0
+            && fg_tid != cur_tid
+            && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        SetFocus(h);
+        if attached {
+            AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+    }
+}
+
 mod colors {
     use eframe::egui::Color32;
     pub const BG: Color32 = Color32::from_rgb(253, 253, 254);
@@ -609,6 +654,11 @@ pub struct DiaryApp {
     recording: Option<RecTarget>,
     gui_visible: bool,
     focus_pending: bool,
+    /// 等窗口位置/显隐命令都生效后的下一帧，再把系统焦点强制拉回来（Windows）。
+    foreground_pending: bool,
+    /// 启动时显示/隐藏热键注册失败：首帧自动打开设置页，让人看到红字原因。
+    pending_settings_on_start: bool,
+    hwnd: isize,
     quitting: bool,
     pending_writes: usize,
     ignore_pos_frames: u8,
@@ -781,6 +831,9 @@ impl DiaryApp {
             recording: None,
             gui_visible: false,
             focus_pending: false,
+            foreground_pending: false,
+            pending_settings_on_start: false,
+            hwnd: *main_hwnd.lock().unwrap(),
             quitting: false,
             pending_writes: 0,
             ignore_pos_frames: 0,
@@ -796,7 +849,10 @@ impl DiaryApp {
             confirm_reset: false,
             _tray: tray_holder,
         };
-        app.reapply_hotkeys(true);
+        let (show_ok, _, _) = app.reapply_hotkeys(true);
+        if show_ok == Some(false) {
+            app.pending_settings_on_start = true;
+        }
         app
     }
 
@@ -941,8 +997,9 @@ impl DiaryApp {
                         let label = shortcut_label(self.field(t), true)
                             .unwrap_or_else(|| self.field(t).to_string());
                         fails.push(format!(
-                            "{} 注册失败（可能被其他程序占用）",
-                            label
+                            "{} 注册失败（可能被其他程序占用{}）",
+                            label,
+                            if cfg!(windows) { "；Win+` 默认被 Windows Terminal 的 Quake 模式占用" } else { "" }
                         ));
                     }
                 }
@@ -1078,6 +1135,7 @@ impl DiaryApp {
         self.mode = Mode::Input;
         self.gui_visible = true;
         self.focus_pending = true;
+        self.foreground_pending = true;
         self.ignore_pos_frames = 2;
         let (w, h) = (self.last_input_size[0], self.last_input_size[1]);
         if (w - self.sent_size[0]).abs() > 0.5 || (h - self.sent_size[1]).abs() > 0.5 {
@@ -1116,8 +1174,20 @@ impl DiaryApp {
         self.ime.reset();
         self.ime_blocked = false;
         self.gui_visible = false;
+        self.foreground_pending = false;
         self.ignore_pos_frames = 2;
         ctx.request_repaint();
+    }
+
+    /// 只有窗口真正在前台时才「再按即隐藏」；在后台或被挡住时按热键应当拉回前台，
+    /// 不能因为逻辑上 gui_visible==true 就把窗口藏掉。
+    fn toggle_window(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        if should_hide_on_toggle(self.gui_visible, focused) {
+            self.hide(ctx);
+        } else {
+            self.show_input(ctx);
+        }
     }
 
     fn settings_size(&self, ctx: &egui::Context) -> (f32, f32) {
@@ -1136,6 +1206,7 @@ impl DiaryApp {
         self.dir_edit = self.cfg.diary_dir.clone();
         self.mode = Mode::Settings;
         self.gui_visible = true;
+        self.foreground_pending = true;
         self.status.clear();
         self.status_err = false;
         self.ignore_pos_frames = 2;
@@ -1230,11 +1301,7 @@ impl DiaryApp {
         while let Ok(cmd) = self.ui_rx.try_recv() {
             match cmd {
                 UiCmd::Toggle => {
-                    if self.gui_visible {
-                        self.hide(ctx);
-                    } else {
-                        self.show_input(ctx);
-                    }
+                    self.toggle_window(ctx);
                 }
                 UiCmd::OpenSettings => self.open_settings(ctx),
                 UiCmd::ToggleTopmost => self.toggle_topmost(ctx),
@@ -1434,7 +1501,10 @@ impl DiaryApp {
         let win_w = (step1_w + 2.0 * PAD_X).clamp(MIN_BOX_W, MAX_BOX_W).ceil();
         let rows = ((galley.size().y / row_h).ceil().max(1.0) as usize).clamp(1, MAX_ROWS);
         let box_h = PAD_Y * 2.0 + rows as f32 * row_h;
-        let win_h = DRAG_H + box_h + HINT_H + 3.0;
+        // macOS 不要底部常驻提示栏：只保留顶部窄条（图标/图钉/可拖动）与输入区。
+        // 出错或可撤回时，借用顶部窄条的中段临时显示，不再多占一行高度。
+        let bottom_bar = !cfg!(target_os = "macos");
+        let win_h = DRAG_H + box_h + if bottom_bar { HINT_H } else { 0.0 } + 3.0;
         if (win_w - self.last_input_size[0]).abs() > 0.5
             || (win_h - self.last_input_size[1]).abs() > 0.5
         {
@@ -1555,90 +1625,147 @@ impl DiaryApp {
             ctx.request_repaint();
         }
 
-        // 底部一行：左侧状态/错误，右侧快捷键提示
-        let hint_rect = egui::Rect::from_min_size(
-            egui::pos2(panel.left() + PAD_X + 2.0, box_rect.bottom() + 2.0),
-            egui::vec2(panel.width() - 2.0 * PAD_X - 4.0, HINT_H),
-        );
+        // 底部一行（Windows）：左侧状态/错误，右侧快捷键提示
         let can_undo = self.last_write.is_some()
             && self.pending_writes == 0
             && self.draft.trim().is_empty();
         let mut undo_clicked = false;
-        if !self.error.is_empty() {
-            p.with_clip_rect(hint_rect).text(
-                hint_rect.left_center(),
-                egui::Align2::LEFT_CENTER,
-                &self.error,
-                egui::FontId::proportional(11.5),
-                colors::ERROR,
+        if bottom_bar {
+            let hint_rect = egui::Rect::from_min_size(
+                egui::pos2(panel.left() + PAD_X + 2.0, box_rect.bottom() + 2.0),
+                egui::vec2(panel.width() - 2.0 * PAD_X - 4.0, HINT_H),
             );
-        } else if can_undo {
-            let label = "撤回上一条";
-            let text_font = egui::FontId::proportional(11.5);
-            let text_w = ctx.fonts(|f| {
-                f.layout_no_wrap(label.to_string(), text_font.clone(), colors::TEXT)
-                    .size()
-                    .x
-            });
-            let pill_rect = egui::Rect::from_min_size(
-                egui::pos2(hint_rect.left(), hint_rect.center().y - 10.0),
-                egui::vec2(text_w + 18.0, 20.0),
-            );
-            let resp = ui
-                .interact(pill_rect, egui::Id::new("undo_last"), egui::Sense::click())
-                .on_hover_text("删除刚写入的这一条，把内容放回输入框修改");
-            let fill = if resp.hovered() {
-                colors::ACCENT
-            } else {
-                colors::ACCENT_LIGHT
-            };
-            p.rect_filled(pill_rect, egui::CornerRadius::same(10), fill);
-            p.text(
-                pill_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                label,
-                text_font,
-                egui::Color32::WHITE,
-            );
-            if resp.hovered() {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            if !self.error.is_empty() {
+                p.with_clip_rect(hint_rect).text(
+                    hint_rect.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    &self.error,
+                    egui::FontId::proportional(11.5),
+                    colors::ERROR,
+                );
+            } else if can_undo {
+                let label = "撤回上一条";
+                let text_font = egui::FontId::proportional(11.5);
+                let text_w = ctx.fonts(|f| {
+                    f.layout_no_wrap(label.to_string(), text_font.clone(), colors::TEXT)
+                        .size()
+                        .x
+                });
+                let pill_rect = egui::Rect::from_min_size(
+                    egui::pos2(hint_rect.left(), hint_rect.center().y - 10.0),
+                    egui::vec2(text_w + 18.0, 20.0),
+                );
+                let resp = ui
+                    .interact(pill_rect, egui::Id::new("undo_last"), egui::Sense::click())
+                    .on_hover_text("删除刚写入的这一条，把内容放回输入框修改");
+                let fill = if resp.hovered() {
+                    colors::ACCENT
+                } else {
+                    colors::ACCENT_LIGHT
+                };
+                p.rect_filled(pill_rect, egui::CornerRadius::same(10), fill);
+                p.text(
+                    pill_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    text_font,
+                    egui::Color32::WHITE,
+                );
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                undo_clicked = resp.clicked();
+            } else if !self.status.is_empty() {
+                let col = if self.status_err { colors::ERROR } else { colors::OK };
+                p.with_clip_rect(hint_rect).text(
+                    hint_rect.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    &self.status,
+                    egui::FontId::proportional(11.5),
+                    col,
+                );
             }
-            undo_clicked = resp.clicked();
-        } else if !self.status.is_empty() {
-            let col = if self.status_err { colors::ERROR } else { colors::OK };
-            p.with_clip_rect(hint_rect).text(
-                hint_rect.left_center(),
-                egui::Align2::LEFT_CENTER,
-                &self.status,
-                egui::FontId::proportional(11.5),
-                col,
+            let submit_txt = KeyCombo::parse(&self.cfg.submit_key).map(|c| c.display());
+            let newline_txt = KeyCombo::parse(&self.cfg.newline_key).map(|c| c.display());
+            let keep_txt = KeyCombo::parse(&self.cfg.submit_keep_open_key).map(|c| c.display());
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(s) = submit_txt {
+                parts.push(format!("{} 提交", s));
+            }
+            if let Some(s) = newline_txt {
+                parts.push(format!("{} 换行", s));
+            }
+            if let Some(s) = keep_txt {
+                parts.push(format!("{} 继续写", s));
+            }
+            if !parts.is_empty()
+                && self.error.is_empty()
+                && self.status.is_empty()
+                && !can_undo
+            {
+                p.with_clip_rect(hint_rect).text(
+                    hint_rect.right_center(),
+                    egui::Align2::RIGHT_CENTER,
+                    parts.join(" · "),
+                    egui::FontId::proportional(10.5),
+                    colors::FAINT,
+                );
+            }
+        } else {
+            // macOS：没有底部控制栏；错误与「撤回上一条」临时占用顶部窄条中段。
+            let strip_rect = egui::Rect::from_min_size(
+                egui::pos2(panel.left() + 38.0, panel.top() + 3.0),
+                egui::vec2((panel.width() - 76.0).max(0.0), DRAG_H - 6.0),
             );
-        }
-        let submit_txt = KeyCombo::parse(&self.cfg.submit_key).map(|c| c.display());
-        let newline_txt = KeyCombo::parse(&self.cfg.newline_key).map(|c| c.display());
-        let keep_txt = KeyCombo::parse(&self.cfg.submit_keep_open_key).map(|c| c.display());
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(s) = submit_txt {
-            parts.push(format!("{} 提交", s));
-        }
-        if let Some(s) = newline_txt {
-            parts.push(format!("{} 换行", s));
-        }
-        if let Some(s) = keep_txt {
-            parts.push(format!("{} 继续写", s));
-        }
-        if !parts.is_empty()
-            && self.error.is_empty()
-            && self.status.is_empty()
-            && !can_undo
-        {
-            p.with_clip_rect(hint_rect).text(
-                hint_rect.right_center(),
-                egui::Align2::RIGHT_CENTER,
-                parts.join(" · "),
-                egui::FontId::proportional(10.5),
-                colors::FAINT,
-            );
+            if !self.error.is_empty() {
+                p.with_clip_rect(strip_rect).text(
+                    strip_rect.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    &self.error,
+                    egui::FontId::proportional(11.0),
+                    colors::ERROR,
+                );
+            } else if self.status_err && !self.status.is_empty() {
+                p.with_clip_rect(strip_rect).text(
+                    strip_rect.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    &self.status,
+                    egui::FontId::proportional(11.0),
+                    colors::ERROR,
+                );
+            } else if can_undo {
+                let label = "撤回上一条";
+                let text_font = egui::FontId::proportional(11.0);
+                let text_w = ctx.fonts(|f| {
+                    f.layout_no_wrap(label.to_string(), text_font.clone(), colors::TEXT)
+                        .size()
+                        .x
+                });
+                let pill_rect = egui::Rect::from_min_size(
+                    egui::pos2(strip_rect.left(), strip_rect.center().y - 9.0),
+                    egui::vec2(text_w + 16.0, 18.0),
+                );
+                let resp = ui
+                    .interact(pill_rect, egui::Id::new("undo_last_mac"), egui::Sense::click())
+                    .on_hover_text("删除刚写入的这一条，把内容放回输入框修改");
+                let fill = if resp.hovered() {
+                    colors::ACCENT
+                } else {
+                    colors::ACCENT_LIGHT
+                };
+                p.rect_filled(pill_rect, egui::CornerRadius::same(9), fill);
+                p.text(
+                    pill_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    text_font,
+                    egui::Color32::WHITE,
+                );
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                undo_clicked = resp.clicked();
+            }
         }
         if undo_clicked {
             self.undo_last(ctx);
@@ -2233,6 +2360,17 @@ impl eframe::App for DiaryApp {
         // 每帧观察 IME 事件（包括隐藏时收到的 Disabled），跨帧维护组字状态。
         self.ime_blocked = ctx.input(|i| self.ime.should_block(&i.events, Instant::now()));
         self.process_commands(ctx);
+        if self.pending_settings_on_start {
+            self.pending_settings_on_start = false;
+            self.open_settings(ctx);
+            // open_settings 会清掉旧状态，这里重新跑一次以保留注册失败的说明。
+            let _ = self.reapply_hotkeys(true);
+        }
+        if self.foreground_pending {
+            self.foreground_pending = false;
+            #[cfg(windows)]
+            force_foreground(self.hwnd);
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.quitting {
@@ -2306,6 +2444,14 @@ mod tests {
             Some(GlobalKey::DoubleCtrl)
         ));
         assert_eq!(shortcut_label("DoubleCtrl", true).as_deref(), Some("双击 Ctrl"));
+    }
+
+    #[test]
+    fn hotkey_toggle_hides_only_when_focused() {
+        assert!(!should_hide_on_toggle(false, false));
+        assert!(!should_hide_on_toggle(false, true));
+        assert!(!should_hide_on_toggle(true, false));
+        assert!(should_hide_on_toggle(true, true));
     }
 
     #[test]
