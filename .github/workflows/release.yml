@@ -39,12 +39,13 @@ jobs:
           & $iscc "/DAppVersion=$ver" "packaging\windows\diary-quick.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
 
-          $stage = "dist\windows\diary-quick-$ver-windows-x64"
+          $stage = Join-Path $env:RUNNER_TEMP "diary-quick-$ver-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\release\diary-quick.exe" $stage
           Copy-Item "README.md" $stage
           Copy-Item "diary-config.example.json" $stage
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\windows\diary-quick-$ver-windows-x64-portable.zip" -Force
+          Remove-Item -Recurse -Force $stage
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
