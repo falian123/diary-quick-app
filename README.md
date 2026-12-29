@@ -102,7 +102,7 @@ macOS（M1，需 Rust 与 Xcode Command Line Tools）：
 自行打 Windows 安装包需安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，然后执行：
 
 ```powershell
-iscc /DAppVersion=0.1.0 packaging\windows\diary-quick.iss
+iscc /DAppVersion=0.1.1 packaging\windows\diary-quick.iss
 ```
 
 ## 行为与边界

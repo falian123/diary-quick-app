@@ -1,4 +1,4 @@
-﻿#define MyAppName "速记日记"
+#define MyAppName "速记日记"
 #define MyAppExeName "diary-quick.exe"
 #ifndef AppVersion
   #define AppVersion "0.1.0"
@@ -35,6 +35,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 [Files]
 Source: "..\..\target\release\diary-quick.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\docs\使用手册.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "速记日记"

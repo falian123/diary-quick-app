@@ -44,6 +44,7 @@ jobs:
           Copy-Item "target\release\diary-quick.exe" $stage
           Copy-Item "README.md" $stage
           Copy-Item "diary-config.example.json" $stage
+          Copy-Item "docs" "$stage\docs" -Recurse -Force
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\windows\diary-quick-$ver-windows-x64-portable.zip" -Force
           Remove-Item -Recurse -Force $stage
 
