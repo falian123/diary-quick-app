@@ -4,6 +4,14 @@
 
 详细安装、设置、快捷键、配置与排障说明见 [使用手册](docs/使用手册.md)。
 
+## 界面预览
+
+<img src="docs/images/input.png" width="420" alt="输入窗"> <img src="docs/images/input-undo.png" width="420" alt="写完一条后再次呼出：撤回上一条">
+
+<img src="docs/images/settings.png" width="440" alt="设置窗口"> <img src="docs/images/settings-more.png" width="440" alt="设置窗口下半部分：日记目录 / 其他">
+
+（macOS 版截图；Windows 版界面相同，仅默认键位为 Ctrl/Alt。）
+
 ## 下载安装
 
 从 [GitHub Releases](https://github.com/falian123/diary-quick-app/releases) 下载最新安装包。
