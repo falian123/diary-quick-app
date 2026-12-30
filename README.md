@@ -107,6 +107,8 @@ macOS（M1，需 Rust 与 Xcode Command Line Tools）：
 
 构建通用版（Apple Silicon + Intel）：`./build_mac.sh --universal`，产物同为 `dist/mac/diary-quick.app`。GitHub Actions 会在推送 `v*` 标签时自动构建 Windows 安装包/便携包、macOS 通用 zip/dmg 并发布到 Releases。
 
+> macOS 构建使用 `third_party/winit`（winit 0.30.13 的本地补丁副本，通过 `[patch.crates-io]` 接入）：修复中文输入法直接上字的全角标点（`。`、`，`、`！` 等）被当成半角字符的问题。
+
 自行打 Windows 安装包需安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，然后执行：
 
 ```powershell

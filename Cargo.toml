@@ -34,3 +34,8 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# macOS 输入法标点修复：winit 0.30.13 在输入法不经组字直接 insertText（如中文输入法把 "." 换成 "。"）时会丢掉
+# 输入法给的文字，改用 NSEvent 的物理键位字符。third_party/winit 是带该补丁的 winit 0.30.13 副本。
+[patch.crates-io]
+winit = { path = "third_party/winit" }
